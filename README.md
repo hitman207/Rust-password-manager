@@ -47,6 +47,11 @@ password, the vault cannot be recovered.
 - Add, edit, search, and delete entries (title, username, password, URL, notes)
 - Reveal a password temporarily, copy it, or generate a strong one
 - Auto-lock on idle
+- Home button clears search, leaves the entry detail, and returns to the list;
+  with nothing selected, a Home view shows the entry count and a "+ New entry"
+  button
+- Close button leaves the entry detail without deleting the entry, saving any
+  unsaved edits automatically
 
 ## Non-goals
 

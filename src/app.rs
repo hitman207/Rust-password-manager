@@ -120,6 +120,75 @@ impl VaultApp {
         self.touch();
     }
 
+    fn go_home(&mut self) {
+        self.search.clear();
+        self.selected_id = None;
+        self.draft = Draft::default();
+        self.reveal = false;
+        self.touch();
+    }
+
+    fn draft_differs(&self) -> bool {
+        let Some(id) = &self.selected_id else {
+            return false;
+        };
+        self.session
+            .data()
+            .and_then(|d| d.data.entries.iter().find(|e| &e.id == id))
+            .map(|e| {
+                e.title != self.draft.title
+                    || e.username != self.draft.username
+                    || e.password != self.draft.password
+                    || e.url != self.draft.url
+                    || e.notes != self.draft.notes
+            })
+            .unwrap_or(false)
+    }
+
+    fn save_selected(&mut self) {
+        let Some(id) = self.selected_id.clone() else {
+            return;
+        };
+        if let Some(data) = self.session.data_mut() {
+            if let Some(entry) = data.data.entries.iter_mut().find(|e| e.id == id) {
+                entry.title = self.draft.title.clone();
+                entry.username = self.draft.username.clone();
+                entry.password = self.draft.password.clone();
+                entry.url = self.draft.url.clone();
+                entry.notes = self.draft.notes.clone();
+                entry.updated_at = Self::now_secs();
+            }
+        }
+        self.persist();
+        self.status = Some("Saved".into());
+        self.touch();
+    }
+
+    fn close_entry(&mut self) {
+        if self.draft_differs() {
+            self.save_selected();
+        }
+        self.selected_id = None;
+        self.draft = Draft::default();
+        self.reveal = false;
+    }
+
+    fn new_entry(&mut self) {
+        let entry = Entry::new(
+            "Untitled".into(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        );
+        self.select(&entry);
+        if let Some(data) = self.session.data_mut() {
+            data.data.entries.push(entry);
+        }
+        self.persist();
+        self.touch();
+    }
+
     fn locked_ui(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.vertical_centered(|ui| {
@@ -216,6 +285,9 @@ impl VaultApp {
             ui.horizontal(|ui| {
                 ui.heading("Vault");
                 ui.label(format!("Auto-lock in {:02}:{:02}", secs / 60, secs % 60));
+                if ui.button("Home").clicked() {
+                    self.go_home();
+                }
                 if ui.button("Lock").clicked() {
                     self.session.lock();
                     self.selected_id = None;
@@ -240,19 +312,7 @@ impl VaultApp {
             });
             ui.separator();
             if ui.button("+ New entry").clicked() {
-                let entry = Entry::new(
-                    "Untitled".into(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                );
-                self.select(&entry);
-                if let Some(data) = self.session.data_mut() {
-                    data.data.entries.push(entry);
-                }
-                self.persist();
-                self.touch();
+                self.new_entry();
             }
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -276,8 +336,29 @@ impl VaultApp {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.selected_id.is_none() {
-                ui.centered_and_justified(|ui| {
-                    ui.label("Select an entry or create a new one.");
+                ui.vertical_centered(|ui| {
+                    ui.add_space(80.0);
+                    ui.heading("Home");
+                    let count = self
+                        .session
+                        .data()
+                        .map(|d| d.data.entries.len())
+                        .unwrap_or(0);
+                    ui.label(format!("{count} saved entries"));
+                    ui.add_space(10.0);
+                    ui.label("Select an entry from the list, or create a new one.");
+                    ui.add_space(10.0);
+                    if ui.button("+ New entry").clicked() {
+                        self.new_entry();
+                    }
+                    if let Some(err) = &self.error {
+                        ui.add_space(8.0);
+                        ui.colored_label(egui::Color32::RED, err);
+                    }
+                    if let Some(status) = &self.status {
+                        ui.add_space(8.0);
+                        ui.label(status);
+                    }
                 });
                 return;
             }
@@ -343,22 +424,7 @@ impl VaultApp {
                     self.touch();
                 }
                 if ui.button("Save").clicked() {
-                    let id = self.selected_id.clone();
-                    if let Some(id) = id {
-                        if let Some(data) = self.session.data_mut() {
-                            if let Some(entry) = data.data.entries.iter_mut().find(|e| e.id == id) {
-                                entry.title = self.draft.title.clone();
-                                entry.username = self.draft.username.clone();
-                                entry.password = self.draft.password.clone();
-                                entry.url = self.draft.url.clone();
-                                entry.notes = self.draft.notes.clone();
-                                entry.updated_at = Self::now_secs();
-                            }
-                        }
-                        self.persist();
-                        self.status = Some("Saved".into());
-                        self.touch();
-                    }
+                    self.save_selected();
                 }
                 if ui.button("Delete").clicked() {
                     if let Some(id) = self.selected_id.clone() {
@@ -370,6 +436,9 @@ impl VaultApp {
                         self.persist();
                         self.touch();
                     }
+                }
+                if ui.button("Close").clicked() {
+                    self.close_entry();
                 }
             });
 
@@ -461,6 +530,17 @@ impl eframe::App for VaultApp {
 mod tests {
     use super::*;
 
+    fn unlocked_app() -> (tempfile::TempDir, VaultApp) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = VaultStore::new(dir.path().join("vault.vlt"));
+        store.create("master").unwrap();
+        let data = store.open("master").unwrap();
+        let mut app = VaultApp::new();
+        app.store = store;
+        app.session.unlock(data);
+        (dir, app)
+    }
+
     #[test]
     fn typing_resets_idle_clock() {
         let mut app = VaultApp::new();
@@ -468,5 +548,49 @@ mod tests {
         let before = app.session.idle_elapsed(Instant::now());
         app.note_activity(true);
         assert!(app.session.idle_elapsed(Instant::now()) < before);
+    }
+
+    #[test]
+    fn close_entry_clears_selection_and_keeps_entry() {
+        let (_dir, mut app) = unlocked_app();
+        let entry = Entry::new("t".into(), "u".into(), "p".into(), "".into(), "".into());
+        let id = entry.id.clone();
+        app.session.data_mut().unwrap().data.entries.push(entry.clone());
+        app.select(&entry);
+        assert_eq!(app.selected_id.as_deref(), Some(id.as_str()));
+
+        app.close_entry();
+
+        assert!(app.selected_id.is_none());
+        assert_eq!(app.draft.title, "");
+        assert_eq!(app.draft.password, "");
+        let entries = &app.session.data().unwrap().data.entries;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, id);
+    }
+
+    #[test]
+    fn go_home_clears_search_and_selection() {
+        let (_dir, mut app) = unlocked_app();
+        app.search = "needle".into();
+        let entry = Entry::new("t".into(), "u".into(), "p".into(), "".into(), "".into());
+        app.session.data_mut().unwrap().data.entries.push(entry.clone());
+        app.select(&entry);
+
+        app.go_home();
+
+        assert_eq!(app.search, "");
+        assert!(app.selected_id.is_none());
+        assert_eq!(app.draft.title, "");
+    }
+
+    #[test]
+    fn new_entry_creates_and_selects_one_entry() {
+        let (_dir, mut app) = unlocked_app();
+        app.new_entry();
+        assert_eq!(app.session.data().unwrap().data.entries.len(), 1);
+        let id = app.session.data().unwrap().data.entries[0].id.clone();
+        assert_eq!(app.selected_id.as_deref(), Some(id.as_str()));
+        assert_eq!(app.draft.title, "Untitled");
     }
 }
